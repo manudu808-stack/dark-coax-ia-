@@ -65,7 +65,6 @@ class DarkCoax:
         self._refresh_history()
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
-        self.root.bind_all("<MouseWheel>", self._on_mousewheel)
         self.root.after(50, self._process_events)
         self.root.after(400, self.check_ollama)
 
@@ -123,19 +122,28 @@ class DarkCoax:
         chat_wrap.grid_rowconfigure(0, weight=1)
         chat_wrap.grid_columnconfigure(0, weight=1)
 
-        self.canvas = tk.Canvas(chat_wrap, bg=BG, highlightthickness=0, height=100)
-        self.canvas.grid(row=0, column=0, sticky="nsew")
-        scroll = ttk.Scrollbar(chat_wrap, orient="vertical", command=self.canvas.yview)
+        self.chat = tk.Text(chat_wrap, bg=BG, fg=TEXT, wrap="word", relief="flat",
+                            font=("Segoe UI", 11), height=5, width=40,
+                            borderwidth=0, highlightthickness=0, padx=4, pady=4,
+                            selectbackground=BORDER, inactiveselectbackground=BORDER,
+                            state="disabled")
+        self.chat.grid(row=0, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(chat_wrap, orient="vertical", command=self.chat.yview)
         scroll.grid(row=0, column=1, sticky="ns")
-        self.canvas.configure(yscrollcommand=scroll.set)
+        self.chat.configure(yscrollcommand=scroll.set)
+        self.chat.bind("<Button-1>", lambda e: self.chat.focus_set())
 
-        self.messages_frame = tk.Frame(self.canvas, bg=BG)
-        self.messages_frame.bind(
-            "<Configure>",
-            lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
-        self.canvas_window = self.canvas.create_window(
-            (0, 0), window=self.messages_frame, anchor="nw")
-        self.canvas.bind("<Configure>", self._on_canvas_resize)
+        for role, bg, label in (("user", USER_BG, ACCENT), ("assistant", ASSISTANT_BG, TEXT)):
+            self.chat.tag_configure(role + "_head", background=bg, foreground=label,
+                                    font=("Segoe UI", 9, "bold"), spacing1=8,
+                                    lmargin1=12, lmargin2=12)
+            self.chat.tag_configure(role, background=bg, spacing3=2,
+                                    lmargin1=12, lmargin2=12, rmargin=12)
+        self.chat.tag_configure("title", justify="center", spacing1=80,
+                                font=("Segoe UI", 24, "bold"))
+        self.chat.tag_configure("subtitle", justify="center", foreground=MUTED,
+                                spacing1=10)
+        self.chat.tag_raise("sel")
 
         composer = tk.Frame(main, bg=PANEL, highlightbackground=BORDER,
                             highlightthickness=1)
@@ -177,90 +185,56 @@ class DarkCoax:
         b.bind("<Leave>", lambda e: b.configure(bg=ACCENT))
         return b
 
-    def _on_canvas_resize(self, event):
-        self.canvas.itemconfigure(self.canvas_window, width=event.width)
-
-    def _on_mousewheel(self, event):
-        if not str(event.widget).startswith(str(self.canvas)):
-            return
-        if self.canvas.yview() == (0.0, 1.0):
-            return
-        self.canvas.yview_scroll(-3 if event.delta > 0 else 3, "units")
-
     def _clear_messages(self):
-        for w in self.messages_frame.winfo_children():
-            w.destroy()
-        self.canvas.yview_moveto(0.0)
+        for name in self.chat.window_names():
+            self.chat.nametowidget(name).destroy()
+        self.chat.configure(state="normal")
+        self.chat.delete("1.0", "end")
+        self.chat.configure(state="disabled")
 
     def _show_welcome(self):
         self._clear_messages()
-        wrap = tk.Frame(self.messages_frame, bg=BG)
-        wrap.pack(fill="both", expand=True, pady=80)
-        tk.Label(wrap, text=f"{APP_NAME}  {APP_VERSION}", bg=BG, fg=TEXT,
-                 font=("Segoe UI", 24, "bold")).pack()
-        tk.Label(wrap, text="Assistant IA local • Ollama\nÉcris un message pour commencer.",
-                 bg=BG, fg=MUTED, font=("Segoe UI", 11), justify="center").pack(pady=10)
+        self.chat.configure(state="normal")
+        self.chat.insert("end", f"{APP_NAME}  {APP_VERSION}\n", "title")
+        self.chat.insert("end", "Assistant IA local • Ollama\nÉcris un message pour commencer.",
+                         "subtitle")
+        self.chat.configure(state="disabled")
 
     def _make_bubble(self, role, text=""):
-        is_user = role == "user"
-        bubble_bg = USER_BG if is_user else ASSISTANT_BG
+        """Ajoute un message et renvoie son contenu (pour le bouton Copier)."""
+        tag = "user" if role == "user" else "assistant"
+        parts = [text]
+        self.chat.configure(state="normal")
+        if self.chat.get("1.0", "end-1c"):
+            self.chat.insert("end", "\n\n")
+        self.chat.insert("end", ("VOUS" if tag == "user" else APP_NAME) + "   ", tag + "_head")
+        button = tk.Button(self.chat, text="Copier", command=lambda: self._copy(parts),
+                           bg=BG, fg=MUTED, activebackground=BORDER,
+                           activeforeground=TEXT, relief="flat", bd=0,
+                           font=("Segoe UI", 8), cursor="hand2")
+        self.chat.window_create("end", window=button)
+        self.chat.insert("end", "\n", tag + "_head")
+        self.chat.insert("end", text, tag)
+        self.chat.configure(state="disabled")
+        return (tag, parts)
 
-        outer = tk.Frame(self.messages_frame, bg=BG)
-        outer.pack(fill="x", padx=4, pady=6)
-        card = tk.Frame(outer, bg=bubble_bg, highlightthickness=1,
-                        highlightbackground=USER_BORDER if is_user else ASSIST_BORDER)
-        card.pack(fill="x", expand=True)
-
-        header = tk.Frame(card, bg=bubble_bg)
-        header.pack(fill="x", padx=12, pady=(8, 0))
-        tk.Label(header, text="VOUS" if is_user else APP_NAME, bg=bubble_bg,
-                 fg=ACCENT if is_user else TEXT,
-                 font=("Segoe UI", 9, "bold")).pack(side="left")
-
-        txt = tk.Text(card, bg=bubble_bg, fg=TEXT, relief="flat", wrap="word",
-                      font=("Segoe UI", 11), padx=12, pady=6, height=1,
-                      borderwidth=0, highlightthickness=0,
-                      selectbackground=BORDER, inactiveselectbackground=BORDER)
-        tk.Button(header, text="Copier", command=lambda: self._copy(txt),
-                  bg=bubble_bg, fg=MUTED, activebackground=BORDER,
-                  activeforeground=TEXT, relief="flat", bd=0,
-                  font=("Segoe UI", 8), cursor="hand2").pack(side="right")
-        txt.pack(fill="x", expand=True, padx=2, pady=(0, 6))
-        txt.insert("1.0", text)
-        txt.configure(state="disabled")
-        txt.bind("<Button-1>", lambda e: txt.focus_set())
-        txt.bind("<Configure>", lambda e: self._fit_height(txt))
-        self._fit_height(txt)
-        return txt
-
-    def _fit_height(self, txt):
-        # Compte les lignes affichées, renvois automatiques compris
-        count = txt.count("1.0", "end", "displaylines")
-        if isinstance(count, tuple):
-            count = count[0]
-        height = max(1, count or 1)
-        if int(txt.cget("height")) != height:
-            txt.configure(height=height)
-        txt.yview_moveto(0.0)
-
-    def _copy(self, txt):
+    def _copy(self, parts):
         self.root.clipboard_clear()
-        self.root.clipboard_append(txt.get("1.0", "end-1c"))
+        self.root.clipboard_append("".join(parts))
 
-    def _append_to_bubble(self, txt, chunk):
-        follow = self.canvas.yview()[1] >= 0.98
-        txt.configure(state="normal")
-        txt.insert("end", chunk)
-        txt.configure(state="disabled")
-        self._fit_height(txt)
+    def _append_to_bubble(self, bubble, chunk):
+        # La bulle en cours d'écriture est toujours la dernière
+        tag, parts = bubble
+        follow = self.chat.yview()[1] >= 0.98
+        parts.append(chunk)
+        self.chat.configure(state="normal")
+        self.chat.insert("end", chunk, tag)
+        self.chat.configure(state="disabled")
         if follow:
             self._scroll_bottom()
 
     def _scroll_bottom(self):
-        self.root.update_idletasks()
-        if self.messages_frame.winfo_reqheight() > self.canvas.winfo_height():
-            self.canvas.configure(scrollregion=self.canvas.bbox("all"))
-            self.canvas.yview_moveto(1.0)
+        self.chat.see("end")
 
     # ---------- Envoi et réception ----------
 
@@ -286,6 +260,15 @@ class DarkCoax:
         model = self.model_var.get().strip()
         if not model:
             messagebox.showwarning(APP_NAME, "Indique le nom du modèle Ollama.")
+            return
+
+        # Estimation grossière : environ 3 caractères par token
+        history = self.active["messages"] if self.active else []
+        tokens = (len(prompt) + sum(len(m["content"]) for m in history)) // 3
+        if tokens > NUM_CTX and not messagebox.askyesno(
+                APP_NAME,
+                f"Texte trop long : environ {tokens} tokens pour une mémoire de {NUM_CTX}.\n"
+                "L'IA n'en lira qu'une partie et peut être très lente.\n\nEnvoyer quand même ?"):
             return
 
         if self.active is None:
@@ -562,3 +545,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
